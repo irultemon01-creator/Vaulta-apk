@@ -81,7 +81,6 @@ class MainActivity : AppCompatActivity() {
                     val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                         addCategory(Intent.CATEGORY_BROWSABLE)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            flags = flags or Intent.FLAG_REQUIRE_NON_BROWSER
                         }
                     }
                     startActivity(intent)
