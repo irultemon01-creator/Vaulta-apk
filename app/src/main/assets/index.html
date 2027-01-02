@@ -7,8 +7,6 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="description" content="Vaulta — Aplikasi pencatat keuangan pribadi 100% offline dengan input manual, penyimpanan lokal perangkat, analitik interaktif, dan cadangan JSON/CSV." />
-  <link rel="manifest" href="manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Vaulta — Keuangan Offline & Input Manual</title>
   <style>
     /* =====================================================================
@@ -2249,8 +2247,9 @@
       </div>
 
       <!-- Hidden File Inputs for JSON & CSV Import -->
-      <input type="file" id="importJsonInput" accept=".json,application/json" style="display:none" />
-      <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" style="display:none" />
+      <!-- Fixed for Android WebView compatibility: accept="*/*" ensures .json and .csv can always be selected -->
+      <input type="file" id="importJsonInput" accept="*/*" style="display:none" />
+      <input type="file" id="importCsvInput" accept="*/*" style="display:none" />
     </div>
   </div>
 
@@ -2530,11 +2529,23 @@
         return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
       }
 
+      function utf8ToBase64(str) {
+        try {
+          const bytes = new TextEncoder().encode(String(str));
+          let bin = "";
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return btoa(bin);
+        } catch {
+          return btoa(unescape(encodeURIComponent(String(str))));
+        }
+      }
+
       function downloadFile(filename, content, mime) {
-  if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === "function") {
-    window.AndroidBridge.saveFile(filename, content, mime);
-    return;
-  }
+        if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === "function") {
+          const base64Content = utf8ToBase64(content);
+          window.AndroidBridge.saveFile(filename, base64Content, mime);
+          return;
+        }
         const blob = new Blob([content], { type: mime });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -3661,6 +3672,14 @@
               </div>
               ${svgIcon("chevRight", 16)}
             </button>
+            <button class="set-row" id="setTextJson">
+              <div class="set-ico">${svgIcon("edit", 18)}</div>
+              <div class="set-main">
+                <div class="set-label">Salin / Tempel Teks JSON</div>
+                <div class="set-desc">Cadangkan atau pulihkan via teks langsung</div>
+              </div>
+              ${svgIcon("chevRight", 16)}
+            </button>
             <button class="set-row" id="setExpCsv">
               <div class="set-ico green">${svgIcon("download", 18)}</div>
               <div class="set-main">
@@ -3751,6 +3770,7 @@
         document.getElementById("setReplaySplash")?.addEventListener("click", showSplash);
         document.getElementById("setExpJson")?.addEventListener("click", exportJsonBackup);
         document.getElementById("setImpJson")?.addEventListener("click", () => document.getElementById("importJsonInput").click());
+        document.getElementById("setTextJson")?.addEventListener("click", openJsonTextModal);
         document.getElementById("setExpCsv")?.addEventListener("click", exportCsvFile);
         document.getElementById("setImpCsv")?.addEventListener("click", openCsvImportGuide);
         document.getElementById("setLoadDemo")?.addEventListener("click", () => {
@@ -4394,6 +4414,79 @@
         toast(`Cadangan JSON (${backupId.slice(-6)}) diunduh.`);
       }
 
+      function openJsonTextModal() {
+        const now = new Date();
+        const backupId = `VLT-${todayISO().replace(/-/g, "")}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+        const exportObj = {
+          appId: APP_SIGNATURE,
+          schemaVersion: SCHEMA_VERSION,
+          version: SCHEMA_VERSION,
+          backupId,
+          exportedAt: now.toISOString(),
+          theme: state.theme,
+          animMode: state.animMode,
+          hideBalance: state.hideBalance,
+          isDemoData: state.isDemoData,
+          monthlyBudget: state.monthlyBudget,
+          userName: state.userName,
+          pinHash: state.pinHash,
+          lastBackup: state.lastBackup,
+          pockets: state.pockets,
+          transactions: state.transactions
+        };
+        exportObj.checksum = computeChecksum(exportObj);
+        const currentJson = JSON.stringify(exportObj, null, 2);
+
+        openModal("Salin / Tempel Teks JSON", `
+          <p style="font-size:12.5px;line-height:1.45;color:var(--text-muted);margin-top:0;">
+            Gunakan kolom ini untuk menyalin cadangan JSON langsung ke catatan, atau menempelkan teks JSON untuk dipulihkan tanpa melalui file manager.
+          </p>
+          <textarea class="form-textarea" id="jsonTextArea" rows="9" style="font-family:monospace;font-size:11px;line-height:1.35;">${esc(currentJson)}</textarea>
+          <div class="btn-row">
+            <button class="btn-secondary" id="btnCopyJsonText">Salin JSON</button>
+            <button class="btn-primary" id="btnRestoreJsonText">Pulihkan Teks</button>
+          </div>
+        `);
+
+        document.getElementById("btnCopyJsonText")?.addEventListener("click", () => {
+          const ta = document.getElementById("jsonTextArea");
+          ta.select();
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(ta.value).then(() => toast("Teks JSON disalin!")).catch(() => {
+              document.execCommand("copy");
+              toast("Teks JSON disalin!");
+            });
+          } else {
+            document.execCommand("copy");
+            toast("Teks JSON disalin!");
+          }
+        });
+
+        document.getElementById("btnRestoreJsonText")?.addEventListener("click", () => {
+          try {
+            let rawText = document.getElementById("jsonTextArea").value.replace(/^\uFEFF/, "").trim();
+            if (!rawText.startsWith("{") && !rawText.startsWith("[")) {
+              try { rawText = decodeURIComponent(escape(atob(rawText))); } catch {}
+            }
+            const parsed = JSON.parse(rawText);
+            const migrated = migrateAndNormalizeState(parsed);
+            if (!migrated) {
+              toast("Format JSON tidak valid untuk Vaulta.");
+              return;
+            }
+            state = migrated;
+            saveState();
+            applyTheme();
+            ui.pocketIdx = 0;
+            closeModal();
+            renderAll();
+            toast("Data berhasil dipulihkan dari teks JSON!");
+          } catch {
+            toast("Teks JSON rusak atau tidak valid.");
+          }
+        });
+      }
+
       function exportCsvFile() {
         const headers = ["tanggal", "jenis", "nominal", "kategori", "kantong", "kantong_tujuan", "catatan"];
         const rows = getSortedTx().map(t => [
@@ -4444,7 +4537,11 @@
         const reader = new FileReader();
         reader.onload = () => {
           try {
-            const parsed = JSON.parse(String(reader.result));
+            let rawText = String(reader.result || "").replace(/^\uFEFF/, "").trim();
+            if (!rawText.startsWith("{") && !rawText.startsWith("[")) {
+              try { rawText = decodeURIComponent(escape(atob(rawText))); } catch {}
+            }
+            const parsed = JSON.parse(rawText);
             const migrated = migrateAndNormalizeState(parsed);
             if (!migrated) {
               toast("Format JSON tidak valid untuk Vaulta.");
@@ -4734,13 +4831,13 @@
         resizeBokeh();
         const sprite = buildBokehSprite();
         if (!bokehDots.length) {
-          bokehDots = Array.from({ length: 14 }, () => ({
+          bokehDots = Array.from({ length: 22 }, () => ({
             x: Math.random() * bokehW,
             y: Math.random() * bokehH,
-            s: 12 + Math.random() * 26,
-            vx: (Math.random() - 0.5) * 0.22,
-            vy: -0.14 - Math.random() * 0.28,
-            a: 0.16 + Math.random() * 0.32
+            s: 10 + Math.random() * 28,
+            vx: (Math.random() - 0.5) * 0.28,
+            vy: -0.14 - Math.random() * 0.24,
+            a: 0.12 + Math.random() * 0.28
           }));
         }
         function tick() {
@@ -4768,19 +4865,20 @@
         }
       });
 
-      function triggerWalletEject(reEject = false) {
+      function triggerWalletEject(mode = "toggle") {
         clearTimeout(walletEjectTimer);
-        if (reEject && walletTilt.classList.contains("ejected")) {
-          walletTilt.classList.remove("ejected");
-          walletEjectTimer = setTimeout(() => walletTilt.classList.add("ejected"), 120);
-        } else {
+        if (mode === "toggle") {
+          walletTilt.classList.toggle("ejected");
+        } else if (mode === "open") {
           walletTilt.classList.add("ejected");
+        } else if (mode === "close") {
+          walletTilt.classList.remove("ejected");
         }
       }
 
-      walletTilt.addEventListener("click", () => triggerWalletEject(true));
+      walletTilt.addEventListener("click", () => triggerWalletEject("toggle"));
       walletTilt.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); triggerWalletEject(true); }
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); triggerWalletEject("toggle"); }
       });
 
       let lastWalletAngles = { rx: 4, ry: -4, rz: 22 };
@@ -4790,7 +4888,7 @@
       }
 
       splashEl.addEventListener("pointermove", (e) => {
-        if (!bokehActive || e.pointerType === "touch") return;
+        if (!bokehActive) return;
         pendingPointer = e;
         if (tiltRaf) return;
         tiltRaf = requestAnimationFrame(() => {
@@ -4800,8 +4898,8 @@
           const nx = (pendingPointer.clientX - r.left) / r.width - 0.5;
           const ny = (pendingPointer.clientY - r.top) / r.height - 0.5;
           lastWalletAngles = {
-            rx: 4 - ny * 12,
-            ry: -4 + nx * 14,
+            rx: 4 - ny * 18,
+            ry: -4 + nx * 18,
             rz: 22 + nx * 2.5
           };
           walletTilt.classList.add("is-tracking");
@@ -4842,7 +4940,7 @@
           appEl.classList.remove("visible");
           walletTilt.classList.remove("ejected");
           clearTimeout(walletEjectTimer);
-          walletEjectTimer = setTimeout(() => triggerWalletEject(false), 250);
+          walletEjectTimer = setTimeout(() => triggerWalletEject("open"), 250);
           bokehStartTimer = setTimeout(() => {
             if (!splashEl.classList.contains("hidden")) startBokeh();
           }, 300);
@@ -4931,7 +5029,7 @@
       applyTheme();
       drawPinPad();
       startBokeh();
-      walletEjectTimer = setTimeout(() => triggerWalletEject(false), 240);
+      walletEjectTimer = setTimeout(() => triggerWalletEject("open"), 240);
       // Pre-render Home screen while user is on Splash so "Ayo mulai" feels instant
       const warmHome = () => {
         if (ui.dirtyTabs.home) renderTabByName("home");
@@ -4942,10 +5040,6 @@
         setTimeout(warmHome, 120);
       }
 
-      // Register Service Worker if served over http/https (silently ignored on file://)
-      if ("serviceWorker" in navigator && (location.protocol === "https:" || location.protocol === "http:")) {
-        navigator.serviceWorker.register("./sw.js").catch(() => {});
-      }
     })();
   </script>
 </body>
